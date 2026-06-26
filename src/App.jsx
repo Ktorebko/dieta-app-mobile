@@ -256,29 +256,117 @@ function formatQuantity(value) {
   return String(Math.round(value * 10) / 10).replace(".", ",");
 }
 
+function polishPluralForm(value, forms) {
+  if (!Number.isInteger(value)) {
+    return forms.few;
+  }
+
+  if (value === 1) {
+    return forms.one;
+  }
+
+  const mod10 = value % 10;
+  const mod100 = value % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return forms.few;
+  }
+
+  return forms.many;
+}
+
+function scaleParentheticalValues(text, multiplier) {
+  return text.replace(/\(([^)]*)\)/g, (full, inner) => {
+    const scaledInner = inner
+      .replace(/(\d+(?:[.,]\d+)?)\s*-\s*(\d+(?:[.,]\d+)?)\s*(g|ml)\b/gi, (_match, a, b, unit) => {
+        const min = Number(a.replace(",", ".")) * multiplier;
+        const max = Number(b.replace(",", ".")) * multiplier;
+        return `${formatQuantity(min)}-${formatQuantity(max)} ${unit}`;
+      })
+      .replace(/(\d+(?:[.,]\d+)?)\s*(g|ml)\b/gi, (_match, amount, unit) => {
+        const scaled = Number(amount.replace(",", ".")) * multiplier;
+        return `${formatQuantity(scaled)} ${unit}`;
+      });
+
+    return `(${scaledInner})`;
+  });
+}
+
+function applyCountGrammar(restText, quantityHint) {
+  const formsMap = [
+    {
+      pattern: /^mala\s+szczypta\b/i,
+      forms: { one: "mala szczypta", few: "male szczypty", many: "malych szczypt" },
+    },
+    {
+      pattern: /^szczypta\b/i,
+      forms: { one: "szczypta", few: "szczypty", many: "szczypt" },
+    },
+    {
+      pattern: /^lyzeczka\b/i,
+      forms: { one: "lyzeczka", few: "lyzeczki", many: "lyzeczek" },
+    },
+    {
+      pattern: /^lyzka\b/i,
+      forms: { one: "lyzka", few: "lyzki", many: "lyzek" },
+    },
+    {
+      pattern: /^kromka\b/i,
+      forms: { one: "kromka", few: "kromki", many: "kromek" },
+    },
+    {
+      pattern: /^jajko\b/i,
+      forms: { one: "jajko", few: "jajka", many: "jajek" },
+    },
+  ];
+
+  const entry = formsMap.find((item) => item.pattern.test(restText));
+  if (!entry) {
+    return restText;
+  }
+
+  const nextWord = polishPluralForm(quantityHint, entry.forms);
+  return restText.replace(entry.pattern, nextWord);
+}
+
 function scaleIngredientText(ingredient, multiplier) {
   if (multiplier === 1) {
     return ingredient;
   }
 
-  const numeric = ingredient.match(/^(\d+(?:[.,]\d+)?)\s+(.+)$/i);
+  const withScaledParens = scaleParentheticalValues(ingredient, multiplier);
+
+  const numericRange = withScaledParens.match(/^(\d+(?:[.,]\d+)?)\s*-\s*(\d+(?:[.,]\d+)?)\s+(.+)$/i);
+  if (numericRange) {
+    const min = Number(numericRange[1].replace(",", ".")) * multiplier;
+    const max = Number(numericRange[2].replace(",", ".")) * multiplier;
+    const rest = applyCountGrammar(numericRange[3], max);
+    return `${formatQuantity(min)}-${formatQuantity(max)} ${rest}`;
+  }
+
+  const numeric = withScaledParens.match(/^(\d+(?:[.,]\d+)?)\s+(.+)$/i);
   if (numeric) {
     const amount = Number(numeric[1].replace(",", "."));
-    return `${formatQuantity(amount * multiplier)} ${numeric[2]}`;
+    const scaledAmount = amount * multiplier;
+    const rest = applyCountGrammar(numeric[2], scaledAmount);
+    return `${formatQuantity(scaledAmount)} ${rest}`;
   }
 
-  const half = ingredient.match(/^(pol|pół)\s+(.+)$/i);
+  const half = withScaledParens.match(/^(pol|pół)\s+(.+)$/i);
   if (half) {
-    return `${formatQuantity(0.5 * multiplier)} ${half[2]}`;
+    const scaledAmount = 0.5 * multiplier;
+    const rest = applyCountGrammar(half[2], scaledAmount);
+    return `${formatQuantity(scaledAmount)} ${rest}`;
   }
 
-  const fraction = ingredient.match(/^(\d+)\/(\d+)\s+(.+)$/i);
+  const fraction = withScaledParens.match(/^(\d+)\/(\d+)\s+(.+)$/i);
   if (fraction) {
     const amount = Number(fraction[1]) / Number(fraction[2]);
-    return `${formatQuantity(amount * multiplier)} ${fraction[3]}`;
+    const scaledAmount = amount * multiplier;
+    const rest = applyCountGrammar(fraction[3], scaledAmount);
+    return `${formatQuantity(scaledAmount)} ${rest}`;
   }
 
-  return `${ingredient} (x${multiplier})`;
+  return `${withScaledParens} (x${multiplier})`;
 }
 
 function RecipeCard({ recipe, color, index, selected, onOpen, onToggleSelect }) {
@@ -286,6 +374,7 @@ function RecipeCard({ recipe, color, index, selected, onOpen, onToggleSelect }) 
     <article
       className="recipe-card"
       style={{ animationDelay: `${120 + index * 90}ms` }}
+      onClick={onOpen}
     >
       <span className="recipe-pin" style={{ backgroundColor: color }} />
       <div className="recipe-content">
@@ -300,11 +389,15 @@ function RecipeCard({ recipe, color, index, selected, onOpen, onToggleSelect }) 
       </div>
 
       <div className="recipe-actions">
-        <button className="mini-btn" onClick={onOpen} type="button">
-          Otworz
-        </button>
-        <button className={`mini-btn ${selected ? "active" : ""}`} onClick={onToggleSelect} type="button">
-          {selected ? "Wybrane" : "Do listy"}
+        <button
+          className={`mini-btn ${selected ? "active" : ""}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleSelect();
+          }}
+          type="button"
+        >
+          {selected ? "W liscie ✓" : "+ Lista"}
         </button>
       </div>
     </article>
@@ -415,12 +508,20 @@ export default function App() {
       <div className="bg-shape bg-olive" />
       <div className="bg-shape bg-brick" />
 
-      <section className="hero">
+      <header className="top-nav">
+        <p className="brand">Lagodna</p>
+        <div className="top-links">
+          <a href="#menu">Menu</a>
+          <a href="#lista">Lista</a>
+        </div>
+      </header>
+
+      <section className="hero" id="menu">
         <p className="eyebrow">Menu regeneracyjne</p>
         <h1>Ciepla kuchnia po operacji tarczycy</h1>
         <p className="hero-text">
-          Delikatne przepisy z prostych skladnikow, podane w spokojnym klimacie
-          toskanskiej kuchni.
+          Delikatne dania z prostych skladnikow - miekkie, cieple i lagodne dla
+          gardla w czasie powrotu do sil.
         </p>
       </section>
 
@@ -444,9 +545,9 @@ export default function App() {
         </div>
       </section>
 
-      <section className="shopping-box" ref={shoppingRef}>
+      <section className="shopping-box" ref={shoppingRef} id="lista">
         <div className="shopping-head">
-          <h2>Automatyczna lista zakupow</h2>
+          <h2>Lista zakupow</h2>
           {selectedRecipeIds.length > 0 && (
             <button className="clear-btn" type="button" onClick={() => setSelectedRecipeIds([])}>
               Wyczysc
@@ -455,10 +556,10 @@ export default function App() {
         </div>
 
         {selectedRecipes.length === 0 ? (
-          <p className="shopping-empty">Wybierz przepisy przyciskami "Do listy", a skladniki pojawia sie tutaj automatycznie.</p>
+          <p className="shopping-empty">Zaznacz dania w menu przyciskiem "+ Lista", a skladniki zbiora sie tutaj automatycznie.</p>
         ) : (
           <>
-            <p className="shopping-subtitle">Wybrane przepisy: {selectedRecipes.map((recipe) => recipe.title).join(", ")}</p>
+            <p className="shopping-subtitle">Wybrane dania: {selectedRecipes.map((recipe) => recipe.title).join(", ")}</p>
             <ul className="shopping-list">
               {shoppingItems.map((item) => (
                 <li key={item.label}>
